@@ -18,6 +18,7 @@ export interface LeaseRequest {
   duration_seconds?: number;
   allow_conflict?: boolean;
   wait_mode?: 'BLOCKING' | 'ASYNC';
+  session_name?: string; // optional human-readable label for TUI / observability
 }
 
 export interface LeaseResponse {

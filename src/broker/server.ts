@@ -346,11 +346,13 @@ export const startBroker = (options: { resume?: boolean } = {}) => {
                     queueDepth: queueManager.getQueueDepth(resource)
                 };
 
+                const activeLease = leaseManager.getActiveLeaseInfo(resource);
                 if (leaseManager.experimentalScheduling) {
-                    const activeLease = leaseManager.getActiveLeaseInfo(resource);
                     response.headType = queueManager.getHeadType(resource);
                     response.drainingPermitCount = leaseManager.getDrainingPermitCount(resource);
                     response.oldestQueueAgeMs = queueManager.getOldestWaitTime(resource);
+                    response.holderSessionName = activeLease?.session_name;
+                    response.queueSnapshot = queueManager.getQueueSnapshot(resource);
                     if (activeLease) {
                         response.holderAgeSeconds = Math.round((Date.now() - (activeLease.expires_at - activeLease.requested_duration_ms)) / 1000);
                         response.lastTransitionReason = activeLease.last_transition_reason;
@@ -372,11 +374,14 @@ export const startBroker = (options: { resume?: boolean } = {}) => {
                 }
             };
             for (const r of resources) {
+                const activeLease = leaseManager.getActiveLeaseInfo(r);
                 response.resources[r] = {
                     state: leaseManager.getResourceState(r),
                     queueDepth: queueManager.getQueueDepth(r),
                     headType: queueManager.getHeadType(r),
-                    drainingPermitCount: leaseManager.getDrainingPermitCount(r)
+                    drainingPermitCount: leaseManager.getDrainingPermitCount(r),
+                    holderSessionName: activeLease?.session_name,
+                    queueSnapshot: queueManager.getQueueSnapshot(r)
                 };
             }
             res.writeHead(200);
@@ -397,6 +402,105 @@ export const startBroker = (options: { resume?: boolean } = {}) => {
             return res.end(JSON.stringify(info || { error: 'not_found' }));
         }
 
+        // --- Admin: Queue Inspection (for TUI / operator tooling) ---
+        if (req.method === 'GET' && path === '/api/admin/queue') {
+            const resources = leaseManager.getAllResources();
+            const result: Record<string, any> = {};
+            for (const r of resources) {
+                const activeLease = leaseManager.getActiveLeaseInfo(r);
+                const ageSeconds = activeLease
+                    ? Math.round((Date.now() - (activeLease.expires_at - activeLease.requested_duration_ms)) / 1000)
+                    : undefined;
+                result[r] = {
+                    state: leaseManager.getResourceState(r),
+                    holder: activeLease ? {
+                        token_short: activeLease.token.substring(0, 8),
+                        session_name: activeLease.session_name,
+                        age_seconds: ageSeconds,
+                        state: activeLease.state
+                    } : null,
+                    queue: queueManager.getQueueSnapshot(r).map((e, idx) => ({
+                        position: idx + 1,
+                        id: e.id,
+                        session_name: e.session_name,
+                        wait_mode: e.wait_mode,
+                        waiting_seconds: Math.round((Date.now() - e.waiting_since) / 1000),
+                        status: e.status
+                    }))
+                };
+            }
+            res.writeHead(200);
+            return res.end(JSON.stringify({
+                prioritySessions: queueManager.prioritySessions,
+                resources: result
+            }));
+        }
+
+        // --- Admin: Priority List Management ---
+        if (req.method === 'GET' && path === '/api/admin/priority') {
+            res.writeHead(200);
+            return res.end(JSON.stringify({ priority_sessions: queueManager.prioritySessions }));
+        }
+
+        if (req.method === 'POST' && path === '/api/admin/priority') {
+            const body = await readJsonBody<{ priority_sessions: string[] }>(req);
+            if (!body.priority_sessions || !Array.isArray(body.priority_sessions)) {
+                res.writeHead(400);
+                return res.end(JSON.stringify({ error: 'invalid_priority_sessions' }));
+            }
+            queueManager.prioritySessions = body.priority_sessions;
+            queueManager.sortAllQueuesByPriority();
+            log(`[Admin] Priority sessions updated: ${JSON.stringify(queueManager.prioritySessions)}`);
+            res.writeHead(200);
+            return res.end(JSON.stringify({ success: true, priority_sessions: queueManager.prioritySessions }));
+        }
+
+        // --- Admin: Adjust Queue Order manually ---
+        if (req.method === 'POST' && path === '/api/admin/queue/move') {
+            const body = await readJsonBody<{ resource: string, queue_id: string, direction: 'up' | 'down' }>(req);
+            if (!body.resource || !body.queue_id || !body.direction) {
+                res.writeHead(400);
+                return res.end(JSON.stringify({ error: 'missing_parameters' }));
+            }
+            let success = false;
+            if (body.direction === 'up') {
+                success = queueManager.moveUp(body.resource, body.queue_id);
+            } else if (body.direction === 'down') {
+                success = queueManager.moveDown(body.resource, body.queue_id);
+            } else {
+                res.writeHead(400);
+                return res.end(JSON.stringify({ error: 'invalid_direction' }));
+            }
+            res.writeHead(success ? 200 : 400);
+            return res.end(JSON.stringify({ success }));
+        }
+
+        // --- Admin: Forcibly kill active lease or remove a queue entry ---
+        if (req.method === 'POST' && path === '/api/admin/lease/kill') {
+            const body = await readJsonBody<{resource: string, queue_id?: string}>(req);
+            if (!body.resource) {
+                res.writeHead(400);
+                return res.end(JSON.stringify({ error: 'missing_resource' }));
+            }
+            if (body.queue_id) {
+                // Remove a specific entry from the queue
+                const removed = queueManager.cancelTicket(body.queue_id);
+                res.writeHead(removed ? 200 : 404);
+                return res.end(JSON.stringify({ success: removed, action: 'queue_entry_removed', queue_id: body.queue_id }));
+            }
+            // Force-reclaim the active lease
+            const activeLease = leaseManager.getActiveLeaseInfo(body.resource);
+            if (!activeLease) {
+                res.writeHead(404);
+                return res.end(JSON.stringify({ error: 'no_active_lease', resource: body.resource }));
+            }
+            const killed = await leaseManager.yieldLease({ token: activeLease.token, reason: 'release' }, true);
+            queueManager.pump(body.resource);
+            log(`[Admin] Force-killed lease for ${body.resource} (session: ${activeLease.session_name || activeLease.token.substring(0, 8)})`);
+            res.writeHead(killed ? 200 : 400);
+            return res.end(JSON.stringify({ success: killed, action: 'lease_killed', resource: body.resource }));
+        }
+
         if (req.method === 'POST' && path === '/api/lease/heartbeat') {
             const body = await readJsonBody<{token: string}>(req);
             if (!body.token) {
@@ -410,7 +514,7 @@ export const startBroker = (options: { resume?: boolean } = {}) => {
         }
 
         if (req.method === 'POST' && path === '/request') {
-            const body = await readJsonBody<{resource: string, duration_seconds?: number, allow_conflict?: boolean, wait_mode?: 'BLOCKING' | 'ASYNC'}>(req);
+            const body = await readJsonBody<{resource: string, duration_seconds?: number, allow_conflict?: boolean, wait_mode?: 'BLOCKING' | 'ASYNC', session_name?: string}>(req);
             if (!body.resource) {
                 res.writeHead(400);
                 return res.end(JSON.stringify({ error: 'missing_resource' }));

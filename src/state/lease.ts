@@ -8,6 +8,7 @@ import { ArbiterConfig } from '../config';
 export interface LeaseInfo {
   token: string;
   resource: string;
+  session_name?: string; // optional human-readable label set at request time
   created_at: number;
   expires_at: number;
   hard_deadline: number;
@@ -273,7 +274,7 @@ export class LeaseManager {
       return Object.values(permits).filter((p: any) => p.executionStatus === 'RUNNING').length;
   }
 
-  public grantLease(resource: string, durationSeconds?: number): string {
+  public grantLease(resource: string, durationSeconds?: number, sessionName?: string): string {
       const state = this.getResourceState(resource);
       if (state === 'GRANTED' || state === 'EXPIRING' || state === 'DRAINING') {
          throw new Error(`Resource ${resource} is already leased`);
@@ -307,6 +308,7 @@ export class LeaseManager {
       this.activeLeases.set(resource, {
           token,
           resource,
+          session_name: sessionName,
           created_at: now,
           expires_at: now + (duration * 1000),
           hard_deadline: now + (duration * 1000) + 60000,

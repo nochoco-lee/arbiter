@@ -195,6 +195,10 @@ COMMANDS:
     --async              Request an async reservation ticket instead of blocking.
                          Requires async_ticket_threshold_seconds to be set in arbiter.yaml.
     --ticket <id>        Claim an existing reservation ticket (returns error if not ready yet).
+    --session-name <n>   Human-readable label for this session shown in the TUI and lease status.
+                         Defaults to the current git branch name when omitted.
+                         Example: arbiter request adb --wait --session-name login-feature-fix
+                         Example (auto): arbiter request adb --wait  # uses git branch name
 
   release                Voluntarily release the current lease.
   extend                 Request to extend the current lease duration.
@@ -771,12 +775,22 @@ async function main() {
              return;
         } else if (cmd === 'request') {
              let resource = args[0] === 'request' ? args[1] : ''; 
-             let duration_seconds = 300, autoWait = false, asyncMode = false, ticketId = '';
+             let duration_seconds = 300, autoWait = false, asyncMode = false, ticketId = '', sessionName = '';
              for (let i = 1; i < args.length; i++) {
                  if (args[i] === '--estimated-duration' || args[i] === '--duration') duration_seconds = parseInt(args[++i]) || 300;
                  if (args[i] === '--wait') autoWait = true;
                  if (args[i] === '--async') asyncMode = true;
                  if (args[i] === '--ticket') ticketId = args[++i];
+                 if (args[i] === '--session-name') sessionName = args[++i];
+             }
+
+             // Auto-derive session name from current git branch if not provided
+             if (!sessionName) {
+                 try {
+                     const { execSync } = require('child_process');
+                     const branch = execSync('git branch --show-current', { timeout: 2000, stdio: ['pipe', 'pipe', 'pipe'] }).toString().trim();
+                     if (branch) sessionName = branch;
+                 } catch (_) { /* git not available or not in a repo – leave sessionName empty */ }
              }
 
              const pollTicket = async (tid: string) => {
@@ -872,7 +886,8 @@ async function main() {
                     resource, 
                     duration_seconds, 
                     allow_conflict: conflict_accepted,
-                    wait_mode: asyncMode ? 'ASYNC' : 'BLOCKING'
+                    wait_mode: asyncMode ? 'ASYNC' : 'BLOCKING',
+                    session_name: sessionName || undefined
                  });
 
                  if (progressIv) clearInterval(progressIv);

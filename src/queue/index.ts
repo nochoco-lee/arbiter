@@ -11,6 +11,7 @@ interface QueueEntry {
   waiting_since: number;
   status: 'WAITING' | 'READY' | 'CLAIMED' | 'MISSED' | 'EXPIRED';
   wait_mode: 'BLOCKING' | 'ASYNC';
+  session_name?: string; // optional human-readable label from the request
   ready_at?: number;
   claim_deadline?: number;
   claim_pending?: boolean;   // true while a blocking --ticket claim is waiting on this entry
@@ -21,6 +22,7 @@ class QueueEngine {
   private queue: Map<string, QueueEntry[]> = new Map();
   private pumping: Set<string> = new Set();
   public experimentalScheduling: boolean = true;
+  public prioritySessions: string[] = [];
 
   // Set by broker/server.ts from config.
   // 0 (default) = blocking-only mode, no async tickets ever issued.
@@ -66,6 +68,7 @@ class QueueEngine {
           waiting_since: e.waiting_since || Date.now(),
           status: e.status || 'WAITING',
           wait_mode: e.wait_mode || 'BLOCKING',
+          session_name: e.session_name,
           ...e
       })) as QueueEntry[];
       
@@ -91,10 +94,11 @@ class QueueEngine {
               status: e.status,
               wait_mode: 'ASYNC', // Any restored ticket becomes ASYNC because HTTP sockets are lost.
               ready_at: e.ready_at,
-              claim_deadline: e.claim_deadline
+              claim_deadline: e.claim_deadline,
+              session_name: e.session_name
           }))]);
       }
-      return { queue: serializedQueue };
+      return { queue: serializedQueue, prioritySessions: this.prioritySessions };
   }
 
   public importState(data: any): void {
@@ -109,6 +113,110 @@ class QueueEngine {
               this.queue.set(res, restoredEntries);
           }
       }
+      if (data.prioritySessions) {
+          this.prioritySessions = data.prioritySessions;
+      }
+  }
+
+  /** Returns a lightweight, serializable snapshot of the queue for each resource.
+   *  Used by the TUI and /status endpoint to show named sessions.
+   */
+  public getQueueSnapshot(resource: string): Array<{ id: string; session_name?: string; wait_mode: string; waiting_since: number; status: string }> {
+      const q = this.queue.get(resource) || [];
+      return q.map(e => ({
+          id: e.id,
+          session_name: e.session_name,
+          wait_mode: e.wait_mode,
+          waiting_since: e.waiting_since,
+          status: e.status
+      }));
+  }
+
+  private insertEntryByPriority(resourceQueue: QueueEntry[], entry: QueueEntry) {
+      const getPriority = (sessionName?: string) => {
+          if (!sessionName) return Infinity;
+          const idx = this.prioritySessions.indexOf(sessionName);
+          return idx === -1 ? Infinity : idx;
+      };
+
+      const entryPriority = getPriority(entry.session_name);
+
+      // Find first WAITING entry with lower priority (higher getPriority value)
+      let insertIndex = -1;
+      for (let i = 0; i < resourceQueue.length; i++) {
+          if (resourceQueue[i].status === 'WAITING') {
+              const currentPriority = getPriority(resourceQueue[i].session_name);
+              if (currentPriority > entryPriority) {
+                  insertIndex = i;
+                  break;
+              }
+          }
+      }
+
+      if (insertIndex !== -1) {
+          resourceQueue.splice(insertIndex, 0, entry);
+      } else {
+          resourceQueue.push(entry);
+      }
+  }
+
+  public sortQueueByPriority(resource: string) {
+      const q = this.queue.get(resource);
+      if (!q || q.length <= 1) return;
+
+      const nonWaiting = q.filter(e => e.status !== 'WAITING');
+      const waiting = q.filter(e => e.status === 'WAITING');
+
+      const getPriority = (sessionName?: string) => {
+          if (!sessionName) return Infinity;
+          const idx = this.prioritySessions.indexOf(sessionName);
+          return idx === -1 ? Infinity : idx;
+      };
+
+      waiting.sort((a, b) => {
+          const pA = getPriority(a.session_name);
+          const pB = getPriority(b.session_name);
+          if (pA !== pB) {
+              return pA - pB;
+          }
+          return a.waiting_since - b.waiting_since;
+      });
+
+      this.queue.set(resource, [...nonWaiting, ...waiting]);
+  }
+
+  public sortAllQueuesByPriority() {
+      for (const res of this.queue.keys()) {
+          this.sortQueueByPriority(res);
+      }
+  }
+
+  public moveUp(resource: string, id: string): boolean {
+      const q = this.queue.get(resource);
+      if (!q) return false;
+      const idx = q.findIndex(e => e.id === id);
+      if (idx <= 0) return false;
+      if (q[idx].status !== 'WAITING' || q[idx - 1].status !== 'WAITING') {
+          return false;
+      }
+      const temp = q[idx];
+      q[idx] = q[idx - 1];
+      q[idx - 1] = temp;
+      return true;
+  }
+
+  public moveDown(resource: string, id: string): boolean {
+      const q = this.queue.get(resource);
+      if (!q) return false;
+      const idx = q.findIndex(e => e.id === id);
+      if (idx === -1 || idx >= q.length - 1) return false;
+      if (q[idx].status !== 'WAITING' || q[idx + 1].status !== 'WAITING') {
+          return false;
+      }
+      const temp = q[idx];
+      q[idx] = q[idx + 1];
+      q[idx + 1] = temp;
+      return true;
   }
 
   public getHeadType(resource: string): 'BLOCKING_WAIT' | 'RESERVATION' | 'READY' | null {
@@ -187,10 +295,11 @@ class QueueEngine {
               reject, 
               waiting_since: Date.now(),
               status: 'WAITING',
-              wait_mode: effectiveWaitMode
+              wait_mode: effectiveWaitMode,
+              session_name: request.session_name
           };
           
-          resourceQueue.push(entry);
+          this.insertEntryByPriority(resourceQueue, entry);
           this.queue.set(request.resource, resourceQueue);
           
           if (this.experimentalScheduling) {
@@ -286,7 +395,7 @@ class QueueEngine {
                             next.status = 'CLAIMED';
                         }
 
-                        const token = leaseManager.grantLease(resource, next.request.duration_seconds);
+                        const token = leaseManager.grantLease(resource, next.request.duration_seconds, next.session_name);
                         next.resolve(token);
                       } catch (e: any) {
                         next.reject(e);
@@ -323,7 +432,7 @@ class QueueEngine {
                       resourceQueue.splice(idx, 1);
                       entry.status = 'CLAIMED';
                       
-                      const token = leaseManager.grantLease(resource, entry.request.duration_seconds);
+                      const token = leaseManager.grantLease(resource, entry.request.duration_seconds, entry.session_name);
                       entry.resolve(token); // To keep internal state synced
                       
                       log(`[Queue] Ticket CLAIMED immediately: id=${ticketId}, resource=${resource}`);

@@ -52,6 +52,13 @@ arbiter request <resource_name> --wait
 # Example for Tizen:   arbiter request sdb --wait
 \`\`\`
 The command will print your lease token once it is your turn. If other agents hold the resource, the command will simply wait — this is expected and correct behaviour.
+**Session names (recommended):** Arbiter automatically labels your session with the current git branch name so human operators can identify and prioritize it in the TUI. You can also set an explicit name.
+**CRITICAL:** Always use a **consistent session name** throughout your entire session lifetime (across any subsequent lease requests for different resources or after manual releases). This allows prioritization and queue adjustments to apply reliably to your tasks.
+\`\`\`bash
+arbiter request adb --wait --session-name "login-feature-fix"
+# Or rely on the auto-default (uses git branch --show-current):
+arbiter request adb --wait
+\`\`\`
 
 ## 4. Providing the Token to Commands
 The \`arbiter request\` command outputs your lease token. Because coding agents often spawn a new, isolated shell session for each command, **exporting the token once may not persist** to subsequent commands. The most reliable approach is to provide the token in the same line for *every* device command you run:
