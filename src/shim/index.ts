@@ -774,12 +774,13 @@ async function main() {
                         process.exit(1);
                     }
                     process.stderr.write(`${getTimestamp()} [ARBITER] Ticket CLAIMED! Granted Access to: ${out.resource}\n`);
-                    process.stderr.write(`${getTimestamp()} [ARBITER] Next: export the lease token below, then run the resource command.\n`);
+                    process.stderr.write(`${getTimestamp()} [ARBITER] Next: use the lease token below with your resource command.\n`);
                     if (process.platform === 'win32') {
-                        process.stdout.write(`:: Command Prompt\nSET ARBITER_LEASE_TOKEN=${out.token}\n`);
-                        process.stdout.write(`# PowerShell\n$env:ARBITER_LEASE_TOKEN='${out.token}'\n`);
+                        process.stdout.write(`:: Command Prompt\nSET ARBITER_LEASE_TOKEN=${out.token} && <command>\n`);
+                        process.stdout.write(`# PowerShell\n$env:ARBITER_LEASE_TOKEN='${out.token}'; <command>\n`);
                     } else {
-                        process.stdout.write(`export ARBITER_LEASE_TOKEN=${out.token}\n`);
+                        process.stdout.write(`export ARBITER_LEASE_TOKEN=${out.token} && <command>\n`);
+                        process.stdout.write(`ARBITER_LEASE_TOKEN=${out.token} <command>\n`);
                     }
                     process.exit(0);
                 } else {
@@ -897,12 +898,13 @@ async function main() {
                          return;
                      }
                      if (out.resource) process.stderr.write(`${getTimestamp()} [ARBITER] Granted Access to: ${out.resource}\n`);
-                     process.stderr.write(`${getTimestamp()} [ARBITER] Next: export the lease token below, then run your resource command.\n`);
+                     process.stderr.write(`${getTimestamp()} [ARBITER] Next: use the lease token below with your resource command.\n`);
                      if (process.platform === 'win32') {
-                         process.stdout.write(`:: Command Prompt\nSET ARBITER_LEASE_TOKEN=${out.token}\n`);
-                         process.stdout.write(`# PowerShell\n$env:ARBITER_LEASE_TOKEN='${out.token}'\n`);
+                         process.stdout.write(`:: Command Prompt\nSET ARBITER_LEASE_TOKEN=${out.token} && <command>\n`);
+                         process.stdout.write(`# PowerShell\n$env:ARBITER_LEASE_TOKEN='${out.token}'; <command>\n`);
                      } else {
-                         process.stdout.write(`export ARBITER_LEASE_TOKEN=${out.token}\n`);
+                         process.stdout.write(`export ARBITER_LEASE_TOKEN=${out.token} && <command>\n`);
+                         process.stdout.write(`ARBITER_LEASE_TOKEN=${out.token} <command>\n`);
                      }
                  } else {
                      process.stdout.write(JSON.stringify(res.data) + "\n");
