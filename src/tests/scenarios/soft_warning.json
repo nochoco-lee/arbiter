@@ -1,7 +1,7 @@
 {
   "name": "Soft Warning Integration",
   "runner": "integration",
-  "description": "Tests that an active process prints a 'Soft Arbitration WARNING' to standard error if its hard duration timeout is reached and the broker forcibly reassigns the lease to another agent (Arbitration Pre-emption).",
+  "description": "Tests that an active process prints a lease-lost WARNING to standard error when the broker reclaims the lease after heartbeat timeout (zombie safety net), with no waiters present so queue preemption does not fire first.",
   "config": {
     "ARBITER_ZOMBIE_LIMIT": "8000",
     "ARBITER_WATCHDOG_INTERVAL": "1000"
@@ -13,19 +13,6 @@
       "duration": 10,
       "expectStatus": 200,
       "comment": "1. Agent A requests a short lease (10 seconds)"
-    },
-    {
-      "action": "request",
-      "agentId": "B",
-      "wait": true,
-      "expectStatus": 200,
-      "background": true,
-      "comment": "2. Agent B queues up as a blocker."
-    },
-    {
-      "action": "delay",
-      "ms": 1000,
-      "comment": "Allow broker time to register B in the queue"
     },
     {
       "action": "heartbeat",
@@ -41,13 +28,13 @@
         "setTimeout(()=>{}, 15000)"
       ],
       "expectedStderr": "warning",
-      "comment": "3. Agent A's shim command runs for 15 seconds. The shim's 10s heartbeat will arrive too late to save it from the 8s zombie limit, triggering a mid-execution kill."
+      "comment": "2. Agent A's shim command runs for 15 seconds. The shim's 10s heartbeat will arrive too late to save it from the 8s zombie limit, so the watchdog reclaims the lease and the shim warns about the lost lease."
     },
     {
       "action": "wait_broker_state",
       "expectedState": "FREE",
       "timeoutMs": 20000,
-      "comment": "4. Wait for the watchdog to reclaim B's zombie lease. B never heartbeats, so the watchdog will force-release B."
+      "comment": "3. Wait for the watchdog to force-release the zombie lease."
     }
   ]
 }

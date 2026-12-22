@@ -1,0 +1,45 @@
+{
+  "name": "Queue-Aware Yield",
+  "runner": "integration",
+  "description": "Tests that a running command is terminated and its lease released when another agent joins the waiting list.",
+  "steps": [
+    {
+      "action": "request",
+      "agentId": "A",
+      "duration": 60,
+      "expectStatus": 200,
+      "comment": "1. Agent A acquires the lease."
+    },
+    {
+      "action": "request",
+      "agentId": "B",
+      "duration": 60,
+      "wait": true,
+      "expectStatus": 200,
+      "background": true,
+      "comment": "2. Agent B queues behind A."
+    },
+    {
+      "action": "delay",
+      "ms": 500,
+      "comment": "Allow the broker to register B in the queue."
+    },
+    {
+      "action": "run_shim",
+      "agentId": "A",
+      "command": [
+        "node",
+        "-e",
+        "setTimeout(()=>{}, 15000)"
+      ],
+      "expectedStderr": "timeout due to waiting list",
+      "comment": "3. A's shim sees B waiting and terminates the command, releasing the lease."
+    },
+    {
+      "action": "wait_broker_state",
+      "expectedState": "GRANTED",
+      "timeoutMs": 10000,
+      "comment": "4. B is promoted to the lease holder."
+    }
+  ]
+}

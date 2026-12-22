@@ -16,10 +16,13 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
-      - name: Upgrade npm for OIDC Trusted Publishing support
-        run: npm install -g npm@latest
+      - name: Install pinned npm with OIDC Trusted Publishing support
+        # npm@latest can raise its Node engine requirement without warning and
+        # break this workflow; npm 11 has OIDC trusted publishing support and
+        # works on Node 24.
+        run: npm install -g npm@11.21.3
 
       - run: npm ci
       - run: npm run build

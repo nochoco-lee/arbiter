@@ -72,3 +72,24 @@ test('LeaseManager: Persistence Serialization', (t) => {
     manager2.importState(state);
     assert.strictEqual(manager2.getResourceState('res1'), 'GRANTED');
 });
+
+test('LeaseManager: releaseLease preserves yielding-to-queue reason', async () => {
+    const manager = new LeaseManager();
+    manager.experimentalScheduling = true;
+    manager.queueDepthResolver = () => 1;
+    manager.injectTestState('queued-res', {
+        token: 'queued-token',
+        state: 'GRANTED',
+        expires_at: Date.now() + 10000,
+        hard_deadline: Date.now() + 15000,
+        last_heartbeat: Date.now(),
+        requested_duration_ms: 10000
+    });
+
+    const yielded = await manager.releaseLease('queued-token', 'yielding-to-queue');
+    assert.strictEqual(yielded, true);
+    assert.strictEqual(manager.getResourceState('queued-res'), 'FREE');
+    const status = manager.getTokenStatus('queued-token');
+    assert.strictEqual(status.valid, false);
+    assert.match(status.message || '', /yielding-to-queue/);
+});
