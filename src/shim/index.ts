@@ -12,7 +12,6 @@ if (major < 18) {
 import { spawnSync } from 'child_process';
 const fs = require('fs');
 const path = require('path');
-const yaml = require('js-yaml');
 const crypto = require('crypto');
 
 // Shim configuration — supports both local (127.0.0.1) and remote broker
@@ -35,24 +34,6 @@ const REAL_BIN_MAP: Record<string, string> = {
 function getTimestamp(): string {
     const now = new Date();
     return `[${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}.${String(now.getMilliseconds()).padStart(3, '0')}]`;
-}
-
-// Config mappings for Hard Timeout exceptions
-function getHardTimeoutOverrides(caller: string, args: string[]): number {
-    try {
-        const configPath = path.resolve(process.cwd(), 'arbiter.yaml');
-        if (fs.existsSync(configPath)) {
-            const doc = yaml.load(fs.readFileSync(configPath, 'utf8'));
-            const fullCmd = `${caller} ${args.join(' ')}`;
-            // Check exclusions
-            const exceptions = doc?.resources?.['default']?.command_timeout_exceptions || [];
-            if (exceptions.some((e: string) => fullCmd.includes(e))) {
-                return 0; // Infinite timeout
-            }
-            return doc?.resources?.['default']?.command_timeout_seconds || 60;
-        }
-    } catch(e) {}
-    return 60; // default 60s hard timeout
 }
 
 async function shimRequest<T>(url: string, options: http.RequestOptions = {}, body?: any): Promise<{ data: T | null, status: number, error?: string }> {
@@ -1323,25 +1304,55 @@ async function main() {
     }
 
     // Direct Execution passthrough
-    const timeoutSecs = getHardTimeoutOverrides(caller, args);
-    const timeoutMs = timeoutSecs > 0 ? timeoutSecs * 1000 : undefined;
-    
     let leaseLost = false;
-    
+    let child: any = null;
+    let killed = false;
+    let hb: NodeJS.Timeout | undefined;
+
+    const terminateForQueue = async (queueDepth: number) => {
+        if (killed) return;
+        killed = true;
+        clearInterval(hb);
+        if (child) {
+            if (process.platform === 'win32') {
+                spawnSync('taskkill', ['/pid', child.pid, '/f', '/t']);
+            } else {
+                try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {}
+            }
+        }
+        process.stderr.write(`\n${getTimestamp()} [ARBITER] Command timeout due to waiting list (${queueDepth} waiting). Terminating command and releasing lease to yield to waiting agents.\n`);
+        await shimRequest(`${BROKER_URL}/api/lease/release`, { method: 'POST' }, { token, reason: 'yielding-to-queue' });
+        process.exit(-1);
+    };
+
     // Heartbeat Interval to prevent Crash Detection force-yields
     const sendHeartbeat = async () => {
-        if (leaseLost) return;
-        const res = await shimRequest(`${BROKER_URL}/api/lease/heartbeat`, { method: 'POST' }, { token });
+        if (leaseLost || killed) return;
+        const res = await shimRequest<any>(`${BROKER_URL}/api/lease/heartbeat`, { method: 'POST' }, { token });
         if (res.status === 404) {
             leaseLost = true;
             clearInterval(hb);
             process.stderr.write(`\n${getTimestamp()} [ARBITER] WARNING: Lease has been reclaimed by Broker (Timeout exceeded).\n`);
             process.stderr.write(`${getTimestamp()} [ARBITER] Action: Continuing execution natively, but results may be inconsistent due to lost exclusivity.\n`);
+            return;
+        }
+        if (child) {
+            let queueDepth = res.data?.queueDepth;
+            if (typeof queueDepth !== 'number') {
+                const resource = res.data?.resource || meta.resource;
+                if (resource) {
+                    const st = await checkResourceStatus(resource);
+                    queueDepth = st?.queueDepth;
+                }
+            }
+            if (typeof queueDepth === 'number' && queueDepth > 0) {
+                await terminateForQueue(queueDepth);
+            }
         }
     };
-    
+
     sendHeartbeat(); // send initial heartbeat!
-    const hb = setInterval(sendHeartbeat, 10000); // 10s heartbeats to stay ahead of the broker watchdog
+    hb = setInterval(sendHeartbeat, 10000); // 10s heartbeats to stay ahead of the broker watchdog
 
     let apk_hash: string | undefined = undefined;
     const fullCmdStr = `${caller} ${args.join(' ')}`;
@@ -1462,29 +1473,12 @@ async function main() {
 
     // --- Local Execution ---
     const { spawn } = require('child_process');
-    const child = spawn(realBinParts[0], [...realBinParts.slice(1), ...args], {
+    child = spawn(realBinParts[0], [...realBinParts.slice(1), ...args], {
         stdio: 'inherit',
         env: process.env,
         detached: process.platform !== 'win32'
     });
-
-    let killed = false;
-    if (timeoutMs) {
-        setTimeout(async () => {
-            if (!killed) {
-                if (process.platform === 'win32') {
-                    spawnSync('taskkill', ['/pid', child.pid, '/f', '/t']);
-                } else {
-                    try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {}
-                }
-                killed = true;
-                process.stderr.write(`\n${getTimestamp()} [ARBITER] Command timeout after ${timeoutSecs}s. Releasing lease due to hard timeout.\n`);
-                
-                await shimRequest(`${BROKER_URL}/api/lease/release`, { method: 'POST' }, { token, reason: 'hard_timeout' });
-                process.exit(-1);
-            }
-        }, timeoutMs);
-    }
+    sendHeartbeat(); // immediately check if a waiting list already exists
 
     child.on('close', async (code: number) => {
         if (killed) return;

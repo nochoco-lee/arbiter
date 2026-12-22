@@ -403,9 +403,11 @@ export const startBroker = (options: { resume?: boolean } = {}) => {
                 res.writeHead(400);
                 return res.end(JSON.stringify({ error: 'missing_token' }));
             }
+            const resource = leaseManager.getResourceByToken(body.token);
             const touched = leaseManager.touchHeartbeat(body.token);
+            const queueDepth = resource ? queueManager.getQueueDepth(resource) : 0;
             res.writeHead(touched ? 200 : 404);
-            res.end(JSON.stringify({ success: touched }));
+            res.end(JSON.stringify({ success: touched, resource, queueDepth }));
             return;
         }
 
@@ -541,10 +543,11 @@ export const startBroker = (options: { resume?: boolean } = {}) => {
         }
 
         if (req.method === 'POST' && path === '/api/lease/release') {
-            const body = await readJsonBody<{token: string, msg?: string}>(req);
+            const body = await readJsonBody<{token: string, msg?: string, reason?: string}>(req);
             if (!body.token) return res.writeHead(400).end();
             const resource = leaseManager.getResourceByToken(body.token);
-            const yielded = await leaseManager.releaseLease(body.token);
+            const yieldReason = (body.reason || body.msg || 'release') as any;
+            const yielded = await leaseManager.releaseLease(body.token, yieldReason);
             const release_state = resource ? leaseManager.getResourceState(resource) : 'UNKNOWN';
             log(`[Broker] Lease RELEASED: resource=${resource || 'unknown'}, yielded=${yielded}`);
             res.writeHead(200);

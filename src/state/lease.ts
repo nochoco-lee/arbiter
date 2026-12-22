@@ -514,10 +514,10 @@ export class LeaseManager {
       return false;
   }
 
-  public async releaseLease(token: string): Promise<boolean> {
+  public async releaseLease(token: string, reason: YieldRequest['reason'] = 'release'): Promise<boolean> {
       for (const [resource, lease] of this.activeLeases.entries()) {
           if (lease.token === token) {
-              await this.yieldLease({ token, reason: 'release' });
+              await this.yieldLease({ token, reason });
               return true;
           }
       }

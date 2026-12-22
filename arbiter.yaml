@@ -19,19 +19,10 @@ resources:
     # Since our shim sends heartbeats every 10s, 30s is a safe buffer.
     heartbeat_timeout_seconds: 30
 
-    # How long a single command (e.g. adb shell) is allowed to run before 
-    # the SHIM kills the child process.
-    command_timeout_seconds: 60
-
-    # --- EXCEPTIONS ---
-    # Commands that are allowed to bypass the command_timeout (infinite duration).
-    # Useful for slow installations or log streaming.
-    command_timeout_exceptions:
-      - "adb install"
-      - "adb logcat"
-      - "gradlew"
-      - "pod install"
-      - "npm install"
+    # Commands no longer have a fixed wall-clock timeout. A running command
+    # stays alive while the queue is empty and is terminated only when another
+    # agent joins the waiting list, releasing the lease to yield to waiters.
+    # command_timeout_seconds / command_timeout_exceptions are deprecated/ignored.
 
     # --- PERMIT AUTO-DENY ---
     # How long (seconds) a PENDING permit waits for the owner to resolve it before
